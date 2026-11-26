@@ -5,10 +5,10 @@ Description: >
   HTTP API JWT Authorizer, Lambda (Node.js 22 TypeScript), and DynamoDB.
 
 Parameters:
-  FrontendOrigin:
-    Type: String
-    Default: http://localhost:3000
-    Description: Allowed CORS origin for the Next.js frontend.
+  # FrontendOrigin:
+  #   Type: String
+  #   Default: http://localhost:3000
+  #   Description: Allowed CORS origin for the Next.js frontend.
   EnvironmentName:
     Type: String
     Default: dev
@@ -125,7 +125,9 @@ Resources:
       StageName: !Ref EnvironmentName
       CorsConfiguration:
         AllowOrigins:
-          - !Ref FrontendOrigin
+          # - !Ref FrontendOrigin
+          - https://talvadvault.vercel.app
+          - http://localhost:3000
         AllowHeaders:
           - Authorization
           - Content-Type
