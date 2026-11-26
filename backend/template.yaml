@@ -1,0 +1,284 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Vault Pawn Brokerage Backend — AWS SAM stack with Cognito Admin Auth,
+  HTTP API JWT Authorizer, Lambda (Node.js 22 TypeScript), and DynamoDB.
+
+Parameters:
+  FrontendOrigin:
+    Type: String
+    Default: http://localhost:3000
+    Description: Allowed CORS origin for the Next.js frontend.
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 15
+    MemorySize: 256
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        PAWN_ITEMS_TABLE: !Ref PawnItemsTable
+        ADMIN_GROUP_NAME: Admins
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Amazon Cognito — Admin-Only User Pool & Admins Group
+  # ---------------------------------------------------------------------------
+  PawnAdminUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub vault-pawn-admins-${EnvironmentName}
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+
+  PawnAdminUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub vault-pawn-web-client-${EnvironmentName}
+      UserPoolId: !Ref PawnAdminUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+
+  PawnAdminsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admins
+      Description: Authorized administrators permitted to create and close pawn items.
+      UserPoolId: !Ref PawnAdminUserPool
+      Precedence: 1
+
+  # ---------------------------------------------------------------------------
+  # Amazon DynamoDB — Pawn Items Ledger Table
+  # ---------------------------------------------------------------------------
+  PawnItemsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub vault-pawn-items-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusCreatedAtIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ---------------------------------------------------------------------------
+  # API Gateway HTTP API + Cognito JWT Authorizer
+  # ---------------------------------------------------------------------------
+  PawnHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref EnvironmentName
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref FrontendOrigin
+        AllowHeaders:
+          - Authorization
+          - Content-Type
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        MaxAge: 600
+      Auth:
+        DefaultAuthorizer: AdminCognitoAuthorizer
+        Authorizers:
+          AdminCognitoAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${PawnAdminUserPool}
+              audience:
+                - !Ref PawnAdminUserPoolClient
+
+  # ---------------------------------------------------------------------------
+  # Lambda Functions
+  # ---------------------------------------------------------------------------
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/health.handler
+      Events:
+        HealthCheck:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PawnHttpApi
+            Path: /health
+            Method: GET
+            Auth:
+              Authorizer: NONE
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: false
+        EntryPoints:
+          - src/handlers/health.ts
+
+  ListItemsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/listItems.handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref PawnItemsTable
+      Events:
+        ListItems:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PawnHttpApi
+            Path: /items
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: false
+        EntryPoints:
+          - src/handlers/listItems.ts
+
+  CreateItemFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/createItem.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PawnItemsTable
+      Events:
+        CreateItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PawnHttpApi
+            Path: /items
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: false
+        EntryPoints:
+          - src/handlers/createItem.ts
+
+  GetItemFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/getItem.handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref PawnItemsTable
+      Events:
+        GetItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PawnHttpApi
+            Path: /items/{id}
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: false
+        EntryPoints:
+          - src/handlers/getItem.ts
+
+  CloseItemFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/handlers/closeItem.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PawnItemsTable
+      Events:
+        CloseItem:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref PawnHttpApi
+            Path: /items/{id}/close
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: false
+        EntryPoints:
+          - src/handlers/closeItem.ts
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the Pawn Brokerage HTTP API
+    Value: !Sub https://${PawnHttpApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}
+  UserPoolId:
+    Description: Cognito User Pool ID for admin authentication
+    Value: !Ref PawnAdminUserPool
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref PawnAdminUserPoolClient
+  DynamoDBTableName:
+    Description: DynamoDB table storing pawn items
+    Value: !Ref PawnItemsTable
+  AwsRegion:
+    Description: AWS region of the deployed stack
+    Value: !Ref AWS::Region

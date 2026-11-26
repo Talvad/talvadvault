@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js
+frontend/.next/
+frontend/out/
+frontend/build/
+frontend/.env.local
+frontend/.env.*.local
+
+# AWS SAM
+backend/.aws-sam/
+backend/dist/
+backend/samconfig.toml
+
+# Logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+coverage/
